@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "better-email"
 version = "0.1.0"
-description = "Personal Gmail triage with Jev and explicit human feedback"
+description = "Personal Gmail triage with OpenAI or Jev and explicit human feedback"
 requires-python = ">=3.11"
 dependencies = [
   "httpx>=0.28,<1",

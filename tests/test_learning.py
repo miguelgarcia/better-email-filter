@@ -89,7 +89,7 @@ def test_evaluation_reports_same_samples_per_version_and_language(store):
         dict(example("a", subject="Oferta", category="spam"), language="es"),
         dict(example("b", subject="Offer", category="spam"), language="en"),
     ]
-    report = evaluate(FakeJev(), {"baseline": base, "candidate": base}, sample)
+    report = evaluate(lambda provider: FakeJev(), {"baseline": base, "candidate": base}, sample)
     assert report["eligible"] == 2
     assert set(report["versions"]["candidate"]["by_language"]) == {"es", "en"}
     assert report["versions"]["baseline"]["metrics"] == report["versions"]["candidate"]["metrics"]

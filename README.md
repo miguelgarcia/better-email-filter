@@ -1,6 +1,8 @@
 # Better Email Filter
 
-A local Gmail triage tool powered by [TypeSafe AI's Jev](https://docs.typesafe.ai/).
+A local Gmail triage tool with a choice of
+[OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) or
+[TypeSafe AI's Jev](https://docs.typesafe.ai/).
 Classify messages as **Spam**, **Ignore**, or **Important**, with **Review** for
 uncertain decisions. Correct labels in Gmail and reuse those corrections as
 examples for future classifications.
@@ -20,8 +22,8 @@ Review are archived. Start with the label-only commands below or use
 - macOS or Linux with Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 - A Gmail account and a Google Cloud project with the Gmail API enabled.
 - A Google OAuth **Desktop app** client for that project.
-- A Jev API key. Classification and evaluation make requests to this paid external
-  service; check the terms and pricing for your account.
+- An API key for the provider you select. Classification, evaluation, and probes
+  use that provider's API and can incur charges.
 
 ## Install and configure
 
@@ -37,6 +39,7 @@ Edit `private/profile.toml` before your first classification. For example, these
 are fictional profile values:
 
 ```toml
+provider = "openai"
 body_words = 300
 preferences = "" # Your own classification preferences or explicitly excluded services.
 
@@ -46,7 +49,7 @@ name_variations = ["Alex Jordan Taylor", "AJ"]
 company_names = []
 ```
 
-Keep any threshold/model settings you want from the example file. Matching names
+Keep any threshold settings you want from the example file. Matching names
 are clues rather than proof that an email is intended for you. There are **no
 built-in country or bank exclusions**; put your own preferences in this local file.
 Explicit preferences take precedence over general category defaults when applicable.
@@ -87,18 +90,54 @@ delete them. OAuth tokens use the selected credential backend. See Google's
 [Desktop OAuth guide](https://developers.google.com/identity/protocols/oauth2/native-app)
 and [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes).
 
-### Connect Jev
+### Choose a classifier
+
+Set `provider` at the top of `private/profile.toml`, above `[profile]`. The example
+uses OpenAI. Existing profiles and snapshots without a provider start with Jev.
+**To migrate an old profile**, replace `model = "jev-latest"` with
+`provider = "openai"`. Leave `model` unset so changing one line selects the right
+model on each switch.
+
+| Provider | Default model | Save a key | Environment override |
+| --- | --- | --- | --- |
+| `openai` | `gpt-6-luna` | `uv run better-email auth openai` | `OPENAI_API_KEY` |
+| `jev` | `jev-latest` | `uv run better-email auth jev` | `TYPESAFE_API_KEY` |
+
+For OpenAI, create an [API key](https://platform.openai.com/api-keys) in the
+organization you want to bill. Eligible ChatGPT subscribers can
+[claim API credits](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)
+for a linked organization. Decisions requests qualify. Check the grant and billing
+settings before scheduling runs. Purchased credits can be used after promotional
+credits run out.
+
+Run the matching `auth` command above. It prompts privately and saves the key for
+manual and scheduled runs. An environment override takes precedence for that provider.
+Keep keys out of TOML and source control. The filter never falls back to another
+provider if a request fails.
 
 ```sh
-uv run better-email auth jev
-uv run better-email probe
+uv run better-email --config private/profile.toml probe
 ```
 
-The first command prompts for the key without echoing it and saves it in the selected backend.
-`probe` sends a synthetic promotion to Jev; it does not access Gmail. You can also
-supply `TYPESAFE_API_KEY` through your environment. Scheduled jobs do not inherit
-interactive shell exports, so store the key using the configured backend for scheduling.
-Never put keys or OAuth files in committed source files.
+The probe sends a synthetic sender and subject without opening Gmail or including
+your profile, preferences, rules, or examples. Without `--config`, it uses the saved
+provider and model. Saving a key alone does not change the active provider.
+
+### Switch providers on an existing inbox
+
+After changing `provider` and testing the new key, run these commands to save the
+new version and inspect a small batch without changing Gmail.
+
+```sh
+uv run better-email --config private/profile.toml learn --activate
+uv run better-email preview --reclassify --limit 25
+uv run better-email list --limit 25 --show-headers
+```
+
+`preview` uses the active version. `--reclassify` refreshes predictions from older
+versions while preserving human corrections. To switch back, change `provider`
+and repeat the steps, or activate a saved version. The scheduled wrapper reads
+`private/profile.toml` on each run, so keep it in sync with your choice.
 
 ## First run: inspect before moving messages
 
@@ -109,11 +148,11 @@ uv run better-email list --limit 25 --show-headers
 uv run better-email apply --limit 25
 ```
 
-- `learn --activate` snapshots preferences, profile, thresholds, and human examples.
-- `preview` syncs Gmail, classifies eligible messages with Jev, and saves predictions.
+- `learn --activate` saves the provider, model, policy, and examples.
+- `preview` syncs Gmail, classifies eligible messages, and saves predictions.
   It makes no Gmail changes.
 - `list` reads local state. Headers are omitted unless explicitly requested.
-- Plain `apply` adds custom labels without archiving or trashing. It makes no Jev calls.
+- Plain `apply` adds custom labels without archiving or trashing. It makes no AI calls.
 
 Labels are `BetterEmail/Spam`, `BetterEmail/Ignore`, `BetterEmail/Important`, and
 `BetterEmail/Review`. The `proposed_label` is the actual planned label; a guessed
@@ -207,15 +246,16 @@ uv run better-email --config private/profile.toml learn --activate
 ```
 
 With body context enabled, learning fetches missing excerpts for corrections before
-snapshotting them; it makes no Jev calls. `learn --limit 200` bounds those fetches.
+snapshotting them. It makes no AI calls. `learn --limit 200` bounds those fetches.
 Repeat learning if `example_excerpts.remaining` is nonzero. Preview reports
 `learning_refresh_needed` when feedback differs from its active snapshot.
 
 ## Privacy and local storage
 
-**Jev receives sender, subject, up to 300 cleaned body words (also capped at 4,000
-characters), selected example excerpts/categories, and your configured profile and
-preferences.** Set `body_words = 0` and activate a new version to use headers only.
+**The selected provider receives sender, subject, up to 300 cleaned body words
+(also capped at 4,000 characters), selected example excerpts/categories, and your
+configured profile and preferences.** Set `body_words = 0` and activate a new
+version to use headers only.
 Previously cached excerpts are not erased by that setting.
 
 Metadata sync does not read bodies. When an excerpt is needed, Gmail's full MIME
@@ -225,7 +265,7 @@ bounded excerpt. The full response may include embedded attachment bytes, which
 are discarded. It never renders HTML, follows links, loads images, fetches attachment
 references, or reads other thread messages for context. Text cleanup is heuristic.
 
-OAuth tokens and Jev keys use **macOS Keychain** by default. Linux requires explicit
+OAuth tokens and provider keys use **macOS Keychain** by default. Linux requires explicit
 file-backend selection: `BETTER_EMAIL_SECRETS_BACKEND=file` or global
 `--secrets-backend file`. That backend stores `credentials.json` in the data directory.
 These files are **not encrypted**: they are owner-only (`0600`) inside an owner-only
@@ -275,8 +315,14 @@ uv run better-email evaluate --version CANDIDATE_ID --compare BASELINE_ID --outp
 uv run better-email activate CANDIDATE_ID
 ```
 
-With an active version, `learn` without `--activate` creates a candidate. Evaluation
-makes Jev calls on held-out examples and reports confusion matrices, precision/recall,
+With an active version, `learn` without `--activate` creates a candidate. To test a
+different provider, pass `--config private/profile.toml` before `learn`. Use `versions`
+to check the provider and model for each ID. **Comparing OpenAI and Jev sends the
+same held-out messages to both providers**, subject to each version's body limit.
+Both keys must be available. Check each provider's review rate and important misses
+before enabling cleanup, since scores may differ.
+
+Evaluation reports confusion matrices, precision/recall,
 review rate, errors, important messages mislabeled low priority, token usage, and
 optional language metrics. Thread/template groups used for training by either
 compared version are excluded. This reduces obvious leakage, not every semantic duplicate.
@@ -303,7 +349,7 @@ at most three times; uncertain Gmail writes are journaled rather than blindly re
 
 Install Python 3.11+ and uv on the server, clone this private repository using your
 GitHub credentials, and run `uv sync --locked`. Use a normal server user, not root.
-The server needs outbound access to Google and Jev; it needs no inbound web service.
+The server needs outbound access to Google and your chosen AI provider.
 
 ### 1. Stop the Mac scheduler and export state
 
@@ -313,18 +359,18 @@ data directory and working Gmail authentication:
 
 ```sh
 uv run better-email backup private/migration/state.sqlite3
-uv run better-email credentials export private/migration/credentials.json
+uv run better-email --config private/profile.toml credentials export private/migration/credentials.json
 cp private/profile.toml private/migration/profile.toml
 chmod 600 private/migration/profile.toml
 ```
 
 `backup` makes a consistent SQLite snapshot containing learning versions, corrections,
 sync progress, and action history; it excludes credentials. `credentials export`
-explicitly writes a secret bundle containing Gmail OAuth credentials and the stored
-Jev key (or `TYPESAFE_API_KEY` when set). Both commands refuse to overwrite existing
-files and create owner-only output. Use a new output path when repeating the export.
-No secret values are printed. `--gmail-only` exports just Gmail if you want to set
-the Jev key separately on the server.
+writes a secret bundle with Gmail OAuth credentials and just the selected
+provider key, honoring its environment override. Without `--config`, export uses
+the saved policy.
+Both commands create owner-only files and refuse to overwrite existing files.
+No secret values are printed. Use `--gmail-only` to set API keys separately.
 
 Keep the SQLite state: starting with an empty database loses your learning and
 the baseline used to distinguish application labels from human corrections.
@@ -353,7 +399,7 @@ test ! -e "$BETTER_EMAIL_DATA_DIR/state.sqlite3" && install -m 600 "$HOME/.local
 install -m 600 "$HOME/.local/share/better-email-transfer/profile.toml" private/profile.toml
 uv run better-email credentials import "$HOME/.local/share/better-email-transfer/credentials.json"
 uv run better-email status
-uv run better-email probe
+uv run better-email --config private/profile.toml probe
 ./process.sh 100 --no-cleanup
 ```
 
@@ -361,7 +407,8 @@ Import validates the bundle, verifies Gmail access and account identity against 
 restored database, and stores credentials in the selected backend. It makes no mail
 changes. A different account is rejected before credentials are written. Access tokens
 are refreshed automatically and saved atomically on subsequent runs. If you exported
-Gmail only, run `uv run better-email auth jev` before probe or processing.
+Gmail only, run `uv run better-email auth openai` or `uv run better-email auth jev`
+before probing or processing. Use the same commands to add a second key for comparisons.
 
 After successful import, remove the transfer/export copies of the secret bundle
 when no longer needed. The active credentials stay in the server data directory.
@@ -507,7 +554,7 @@ uv run pytest -q
 uv build
 ```
 
-Tests use synthetic fixtures and mock Gmail/Jev transports. They do not require
+Tests use synthetic fixtures and mock Gmail, OpenAI, and Jev transports. They do not require
 credentials or access real mail. The package and command retain the name
 `better-email`; the repository is named `better-email-filter`.
 

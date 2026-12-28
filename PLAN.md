@@ -4,7 +4,8 @@
 
 - Python CLI with reproducible uv dependencies, macOS Keychain, and explicit Linux file credentials.
 - Gmail metadata/history synchronization, durable queues, expired-history recovery.
-- Local bounded MIME text extraction; explicit Jev payload allowlists.
+- Local bounded MIME text extraction and a shared allowlist for classification requests.
+- Switchable OpenAI Decisions and Jev adapters with versioned provider and model selection.
 - Preview, cached decisions, custom-label application, and review routing.
 - Gmail correction capture, conflict suspension, atomic label-write acknowledgement.
 - Versioned policy/profile/examples, candidate evaluation and rollback.
@@ -19,7 +20,7 @@
 
 Synthetic tests cover classification plumbing, privacy boundaries, body parsing,
 feedback, migrations, interrupted writes, cleanup, shell arguments, and evaluation.
-They make no live Gmail/Jev requests and do not measure inbox classification accuracy.
+They make no live Gmail, OpenAI, or Jev requests and do not measure inbox classification accuracy.
 Ruff and package builds are part of the documented development checks. CI runs the
 synthetic tests on Linux and macOS, including credential permissions, migration,
 atomic refresh failures, account mismatches, and overlapping workflows.
