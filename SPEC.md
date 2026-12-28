@@ -3,7 +3,7 @@
 ## Scope
 
 A macOS/Linux command-line application for one Gmail account per local data directory.
-It uses Jev for three-category email classification, supports a Spanish/English
+It uses OpenAI Decisions or Jev for three-category classification, supports a Spanish/English
 policy, and adapts through explicit human feedback. Configuration and personal
 identity details belong in ignored private files, not source control.
 
@@ -17,6 +17,17 @@ identity details belong in ignored private files, not source control.
 Explicit user preferences can override these defaults. No user-specific geographic,
 provider, or identity assumptions are built into the shared application. Matching
 names alone do not prove relevance; sender identity alone does not determine category.
+
+Each learning version saves its provider and model. The example selects OpenAI
+Decisions with gpt-6-luna. Legacy profiles and versions default to Jev. Switching
+providers resets the inherited model and keeps the remaining policy. Preview and
+rollback use the active version. Evaluation routes each version to its own provider.
+The providers have separate keys and never serve as automatic fallbacks for one another.
+
+Both providers share local rules, example selection, response validation, and review
+thresholds. A refused or malformed response produces an error without a prediction.
+A provider authentication failure or depleted API balance stops the batch.
+The probe uses only synthetic headers and default instructions.
 
 Provider requests use an explicit allowlist: sender, subject, configured bounded
 body excerpt and availability/truncation flags, selected examples with human categories,
@@ -62,7 +73,7 @@ chosen and measured by each user.
 
 ## Storage and reliability
 
-OAuth and Jev credentials use macOS Keychain by default. Headless Linux requires
+OAuth and classifier credentials use macOS Keychain by default. Headless Linux requires
 explicit selection of owner-only, unencrypted credential files in the data directory;
 there is no silent fallback. Existing unsafe files are rejected and token updates
 replace the file atomically. Credential export/import supports a browser-free server

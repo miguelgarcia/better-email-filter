@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from .domain import CATEGORIES, LABEL_NAMES, AppError, Message, Policy, RemoteError, split_examples
-from .jev import build_payload, example_content
+from .classification import build_questions, example_content
+from .domain import CATEGORIES, LABEL_NAMES, AppError, Policy, RemoteError, split_examples
 from .store import Store, row_message
 
 
@@ -17,18 +17,35 @@ def training_records(store: Store, policy: Policy):
     return records
 
 
+def same_legacy_version(saved: dict, snapshot: dict) -> bool:
+    # Format 2 stored provider-specific question types and implied the provider.
+    if saved.get("format") != 2:
+        return False
+    questions = {
+        name: {k: v for k, v in question.items() if k != "type"}
+        for name, question in saved["questions"].items()
+    }
+    policy = Policy.from_snapshot(saved["policy"]).data()
+    return dict(saved, format=3, questions=questions, policy=policy) == snapshot
+
+
 def learn(store: Store, policy: Policy, activate=False):
     train, holdout = split_examples(training_records(store, policy))
-    questions = build_payload(Message("", "", "", ""), policy, [])["questions"]
     snapshot = {
-        "format": 2,
-        "questions": questions,
+        "format": 3,
+        "questions": build_questions(policy),
         "policy": policy.data(),
         "train": train,
         "holdout": holdout,
     }
+    active = store.get_meta("active_version")
+    if active:
+        # A format-only upgrade must not trigger paid reclassification in process.sh.
+        _, saved = store.version(active)
+        if same_legacy_version(saved, snapshot):
+            return active, saved
     vid = store.save_version(snapshot)
-    if activate or not store.get_meta("active_version"):
+    if activate or not active:
         store.set_meta("active_version", vid)
     return vid, snapshot
 
@@ -244,7 +261,7 @@ class Engine:
                 self.store.failure(message.id, "classification", getattr(exc, "status", "invalid"))
                 counts["errors"] += 1
                 # Authentication/config errors shouldn't consume the entire batch.
-                if isinstance(exc, RemoteError) and exc.status in {401, 403, 402}:
+                if isinstance(exc, RemoteError) and exc.fatal:
                     raise
                 continue
             self.store.predict(message.id, vid, decision)

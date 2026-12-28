@@ -150,12 +150,26 @@ def test_credential_directory_cannot_be_symlink(tmp_path):
         Secrets(link, backend="file")
 
 
-def test_credential_export_import_round_trip(tmp_path, file_backend, monkeypatch, capsys):
+@pytest.mark.parametrize("provider", ["jev", "openai"])
+def test_credential_export_import_round_trip(tmp_path, file_backend, monkeypatch, capsys, provider):
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     source, destination = tmp_path / "source", tmp_path / "destination"
     vault = Secrets(source)
-    vault.set_many({"gmail": gmail_credentials(), "jev": "synthetic-jev-private"})
+    vault.set_many(
+        {
+            "gmail": gmail_credentials(),
+            "jev": "synthetic-jev-private",
+            "openai": "synthetic-openai-private",
+        }
+    )
+    if provider == "openai":
+        store = Store(source / "state.sqlite3")
+        learn(store, Policy(provider=provider))
+        store.close()
     export = tmp_path / "transfer" / "credentials.json"
     assert cli.main(["--data-dir", str(source), "credentials", "export", str(export)]) == 0
+    assert set(read_secret_json(export)["credentials"]) == {"gmail", provider}
     assert export.stat().st_mode & 0o777 == 0o600
     calls = []
 
@@ -169,10 +183,11 @@ def test_credential_export_import_round_trip(tmp_path, file_backend, monkeypatch
     assert cli.main(["--data-dir", str(destination), "credentials", "import", str(export)]) == 0
     assert len(calls) == 1
     imported = Secrets(destination)
-    assert imported.get("jev") == "synthetic-jev-private"
+    assert imported.get(provider) == f"synthetic-{provider}-private"
     assert json.loads(imported.get("gmail"))["refresh_token"] == "synthetic-refresh"
     output = capsys.readouterr()
     assert "synthetic-jev-private" not in output.out + output.err
+    assert "synthetic-openai-private" not in output.out + output.err
     assert "synthetic-refresh" not in output.out + output.err
     original = export.read_bytes()
     assert cli.main(["--data-dir", str(source), "credentials", "export", str(export)]) == 1

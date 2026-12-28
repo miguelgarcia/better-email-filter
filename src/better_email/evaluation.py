@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .domain import CATEGORIES, AppError, Message, grouped
+from .domain import CATEGORIES, AppError, Message, Policy, RemoteError, grouped
 
 
 def uncontaminated(holdout, snapshots):
@@ -58,14 +58,19 @@ def metrics(results):
     }
 
 
-def evaluate(classifier, snapshots: dict, holdout: list[dict], limit=200):
+def evaluate(classifier_for, snapshots: dict, holdout: list[dict], limit=200):
     examples = uncontaminated(holdout, list(snapshots.values()))[:limit]
     if not examples:
         raise AppError(
             "No uncontaminated held-out examples yet. Confirm more messages, then learn."
         )
+    # Resolve every credential before sending any data in a cross-provider comparison.
+    policies = {vid: Policy.from_snapshot(s["policy"]) for vid, s in snapshots.items()}
+    clients = {name: classifier_for(name) for name in {p.provider for p in policies.values()}}
     reports = {}
     for vid, snapshot in snapshots.items():
+        policy = policies[vid]
+        classifier = clients[policy.provider]
         results = []
         for e in examples:
             result = {
@@ -93,10 +98,14 @@ def evaluate(classifier, snapshots: dict, holdout: list[dict], limit=200):
                     input_tokens=decision.input_tokens,
                     output_tokens=decision.output_tokens,
                 )
-            except AppError:
+            except AppError as exc:
+                if isinstance(exc, RemoteError) and exc.fatal:
+                    raise
                 result["error"] = "classification_failed"
             results.append(result)
         reports[vid] = {
+            "provider": policy.provider,
+            "model": policy.model,
             "metrics": metrics(results),
             "results": results,
             "by_language": {

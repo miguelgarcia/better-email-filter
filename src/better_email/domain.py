@@ -11,6 +11,7 @@ from typing import Any
 from .body import MAX_BODY_WORDS, cap_excerpt
 
 CATEGORIES = ("spam", "ignore", "important")
+DEFAULT_MODELS = {"jev": "jev-latest", "openai": "gpt-6-luna"}
 LABEL_NAMES = {value: f"BetterEmail/{value.title()}" for value in (*CATEGORIES, "review")}
 MAX_FIELD = 1000
 
@@ -20,8 +21,9 @@ class AppError(Exception):
 
 
 class RemoteError(AppError):
-    def __init__(self, service: str, status: int | str):
+    def __init__(self, service: str, status: int | str, *, fatal=False):
         self.status = status
+        self.fatal = fatal or status in {401, 402, 403}
         super().__init__(f"{service} request failed ({status}).")
 
 
@@ -88,7 +90,7 @@ class Message:
 
 @dataclass
 class Policy:
-    model: str = "jev-latest"
+    model: str | None = None
     max_examples: int = 6
     min_probability: float = 0.85
     min_confidence: float = 0.70
@@ -99,6 +101,8 @@ class Policy:
     rules: list[dict[str, str]] = field(default_factory=list)
     body_words: int = 300
     profile: dict[str, Any] = field(default_factory=dict)
+    # Profiles and saved snapshots from before provider selection used Jev.
+    provider: str = "jev"
 
     def __post_init__(self):
         if type(self.body_words) is not int or not 0 <= self.body_words <= MAX_BODY_WORDS:
@@ -122,8 +126,16 @@ class Policy:
                 raise AppError(f"profile.{key} must contain up to 20 nonempty short strings.")
         if type(self.evidence_gate) is not bool:
             raise AppError("evidence_gate must be true or false.")
-        if not isinstance(self.model, str) or not self.model:
+        if not isinstance(self.provider, str) or self.provider not in DEFAULT_MODELS:
+            raise AppError("provider must be openai or jev.")
+        if self.model is None:
+            self.model = DEFAULT_MODELS[self.provider]
+        if not isinstance(self.model, str) or not self.model.strip():
             raise AppError("model must be a nonempty string.")
+        if self.provider == "openai" and self.model != DEFAULT_MODELS["openai"]:
+            raise AppError("OpenAI Decisions requires gpt-6-luna. Remove the model override.")
+        if self.provider == "jev" and self.model == DEFAULT_MODELS["openai"]:
+            raise AppError('For gpt-6-luna, set provider = "openai".')
         if type(self.max_examples) is not int or not 0 <= self.max_examples <= 20:
             raise AppError("max_examples must be an integer between 0 and 20.")
         if type(self.retention_days) is not int or self.retention_days < 0:

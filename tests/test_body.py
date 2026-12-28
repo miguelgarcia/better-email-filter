@@ -11,12 +11,13 @@ from test_integrations import response
 
 import better_email.cli as cli
 from better_email.body import extract_excerpt
+from better_email.classification import build_questions, build_state
 from better_email.cli import main, read_policy
 from better_email.domain import AppError, Policy
 from better_email.engine import Engine, learn, training_records
 from better_email.evaluation import evaluate
 from better_email.gmail import Gmail
-from better_email.jev import Jev, build_payload
+from better_email.jev import Jev
 from better_email.store import SCHEMA, Store
 
 
@@ -154,17 +155,17 @@ def test_body_and_profile_allowlist_applies_to_target_and_examples():
         "snippet": "SECRET_SNIPPET",
         "message_id": "SECRET_ID",
     }
-    payload = build_payload(email, policy, [example])
-    assert payload["state"]["profile"] == policy.profile
-    assert payload["state"]["email"]["body_excerpt"] == "one two three"
-    assert payload["state"]["email"]["body_truncated"]
-    assert payload["state"]["examples"][0]["body_excerpt"] == "one two three"
-    assert "SECRET" not in json.dumps(payload)
-    assert "not proof" in payload["questions"]["category"]["instructions"]
-    old = build_payload(email, Policy.from_snapshot({}), [example])
-    assert set(old["state"]["email"]) == {"sender", "subject"}
-    assert set(old["state"]["examples"][0]) == {"sender", "subject", "category"}
-    assert "profile" not in old["state"]
+    state = build_state(email, policy, [example])
+    assert state["profile"] == policy.profile
+    assert state["email"]["body_excerpt"] == "one two three"
+    assert state["email"]["body_truncated"]
+    assert state["examples"][0]["body_excerpt"] == "one two three"
+    assert "SECRET" not in json.dumps(state)
+    assert "not proof" in build_questions(policy)["category"]["instructions"]
+    old = build_state(email, Policy.from_snapshot({}), [example])
+    assert set(old["email"]) == {"sender", "subject"}
+    assert set(old["examples"][0]) == {"sender", "subject", "category"}
+    assert "profile" not in old
 
 
 def test_preview_caches_excerpt_and_metadata_sync_preserves_it(store):
@@ -259,7 +260,7 @@ def test_evaluation_uses_body_for_candidate_and_headers_for_legacy_baseline(stor
         return httpx.Response(200, json=response())
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-        report = evaluate(Jev("fake", http), {"new": new, "old": old}, sample)
+        report = evaluate(lambda provider: Jev("fake", http), {"new": new, "old": old}, sample)
     assert report["eligible"] == 1
     assert payloads[0]["state"]["email"]["body_excerpt"] == "Paid in full"
     assert set(payloads[1]["state"]["email"]) == {"sender", "subject"}
@@ -338,12 +339,10 @@ def test_cli_learning_enriches_existing_feedback_and_keeps_profile(tmp_path, mon
     gmail = FakeGmail([message()])
     gmail.bodies["m1"] = "Hola Alex, pago recibido"
     gmail.close = lambda: None
-    classifier = FakeJev()
-    classifier.close = lambda: None
     monkeypatch.setattr(cli, "Secrets", lambda directory: SimpleNamespace(get=lambda name: "fake"))
     monkeypatch.setattr(cli, "credentials_from_json", lambda value: object())
     monkeypatch.setattr(cli, "Gmail", lambda credentials, save: gmail)
-    monkeypatch.setattr(cli, "Jev", lambda key: classifier)
+    monkeypatch.setattr(Jev, "classify", lambda *args: pytest.fail("Unexpected classification"))
     database = Store(tmp_path / "state.sqlite3")
     engine = Engine(database, gmail)
     engine.sync()

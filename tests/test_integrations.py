@@ -6,10 +6,11 @@ import httpx
 import pytest
 from conftest import message
 
+from better_email.classification import build_questions
 from better_email.domain import CATEGORIES, AppError, Message, Policy, RemoteError, select_examples
 from better_email.engine import learn
 from better_email.gmail import Gmail
-from better_email.jev import ENDPOINT, Jev, build_payload, parse_response
+from better_email.jev import Jev
 
 
 def response(**changes):
@@ -47,7 +48,7 @@ def test_jev_http_contract_and_allowlist_for_examples(store):
 
     def handler(request):
         requests.append(request)
-        assert str(request.url) == ENDPOINT
+        assert str(request.url) == "https://api.typesafe.ai/v1/systemone"
         assert request.headers["Authorization"] == "Bearer fake-key"
         assert request.method == "POST"
         payload = json.loads(request.content)
@@ -82,7 +83,7 @@ def test_invalid_jev_responses_fail_closed_without_echoing_payload(change):
     raw = response()
     change(raw)
     with pytest.raises(AppError, match="invalid classification response") as error:
-        parse_response(raw, Policy())
+        Jev.parse_response(raw, Policy())
     assert "SECRET" not in str(error.value)
 
 
@@ -93,7 +94,7 @@ def test_uncertainty_routes_to_review(field, value):
         raw["answers"]["category"][field] = value
     else:
         raw["answers"]["sufficient_evidence"]["noul"] = value
-    assert parse_response(raw, Policy(evidence_gate=True)).review
+    assert Jev.parse_response(raw, Policy(evidence_gate=True)).review
 
 
 def test_confident_category_is_not_blocked_by_optional_evidence_score():
@@ -102,12 +103,12 @@ def test_confident_category_is_not_blocked_by_optional_evidence_score():
         confidence=0.98, probabilities={"spam": 0.99, "ignore": 0.01, "important": 0.0}
     )
     raw["answers"]["sufficient_evidence"]["noul"] = 0.42
-    decision = parse_response(raw, Policy())
+    decision = Jev.parse_response(raw, Policy())
     assert decision.category == "spam"
     assert not decision.review
     assert decision.evidence == 0.42
     assert decision.review_reasons == []
-    strict = parse_response(raw, Policy(evidence_gate=True))
+    strict = Jev.parse_response(raw, Policy(evidence_gate=True))
     assert strict.review
     assert strict.review_reasons == ["insufficient_evidence"]
 
@@ -120,7 +121,7 @@ def test_low_category_scores_still_require_review_without_evidence_gate():
         probabilities={"spam": 0.0, "ignore": 0.24, "important": 0.76},
     )
     raw["answers"]["sufficient_evidence"]["noul"] = 0.51
-    decision = parse_response(raw, Policy())
+    decision = Jev.parse_response(raw, Policy())
     assert decision.review
     assert decision.review_reasons == ["low_category_probability", "low_category_confidence"]
 
@@ -318,12 +319,12 @@ def test_subject_header_length_is_bounded():
 
 
 def test_classification_policy_covers_user_preferences():
-    payload = build_payload(message(), Policy(), [])
-    instructions = payload["questions"]["category"]["instructions"]
+    questions = build_questions(Policy())
+    instructions = questions["category"]["instructions"]
     assert "Spanish and English" in instructions
     assert "All promotions" in instructions
     assert "misdirected" in instructions
-    assert set(payload["questions"]["category"]["criteria"]) == set(CATEGORIES)
+    assert set(questions["category"]["criteria"]) == set(CATEGORIES)
 
 
 def test_exclusion_preference_reaches_both_questions_and_saved_versions(store):

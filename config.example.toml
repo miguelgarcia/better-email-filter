@@ -1,5 +1,7 @@
 # Copy to private/profile.toml and edit locally. process.sh loads that path.
-model = "jev-latest"
+# Change this one line to "jev" to use TypeSafe. Leave model unset to switch
+# automatically between gpt-6-luna (OpenAI Decisions) and jev-latest (Jev).
+provider = "openai"
 max_examples = 6
 min_probability = 0.85
 min_confidence = 0.70
@@ -12,7 +14,7 @@ min_evidence = 0.80
 retention_days = 0
 preferences = ""
 # First N cleaned body words, additionally capped at 4,000 characters.
-# Zero disables body fetching and excludes cached excerpts from Jev requests.
+# Zero disables body fetching and excludes cached excerpts from provider requests.
 body_words = 300
 
 [profile]

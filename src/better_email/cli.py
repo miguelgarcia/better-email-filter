@@ -8,9 +8,11 @@ import sqlite3
 import sys
 import tomllib
 from contextlib import ExitStack
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .classification import build_questions
 from .domain import CATEGORIES, LABEL_NAMES, AppError, Message, Policy
 from .engine import Engine, learn, training_records
 from .evaluation import evaluate
@@ -25,7 +27,10 @@ from .local import (
     read_secret_json,
     validate_secrets,
 )
+from .openai import OpenAI
 from .store import Store
+
+CLASSIFIERS = {adapter.provider: adapter for adapter in (Jev, OpenAI)}
 
 
 def positive(value):
@@ -43,10 +48,12 @@ def parser():
         choices=["keychain", "file"],
         help="Credential storage; defaults to BETTER_EMAIL_SECRETS_BACKEND or keychain",
     )
-    p.add_argument("--config", type=Path, help="TOML policy used when creating a learning version")
+    p.add_argument(
+        "--config", type=Path, help="TOML policy for learning, probes and credential export"
+    )
     sub = p.add_subparsers(dest="command", required=True)
     auth = sub.add_parser("auth", help="Store credentials in the configured backend")
-    auth.add_argument("provider", choices=["gmail", "jev"])
+    auth.add_argument("provider", choices=["gmail", *CLASSIFIERS])
     auth.add_argument("--client", type=Path, help="Google Desktop OAuth client JSON")
     credentials = sub.add_parser("credentials", help="Export/import credentials for migration")
     credential_sub = credentials.add_subparsers(dest="action", required=True)
@@ -63,9 +70,9 @@ def parser():
         command = sub.add_parser(
             name,
             help={
-                "sync": "Read Gmail metadata and collect corrections; no Jev calls or Gmail writes",
+                "sync": "Read Gmail metadata and collect corrections without classifying",
                 "preview": "Sync and classify with configured email context; no Gmail writes",
-                "apply": "Sync and apply cached predictions as custom labels; no Jev calls",
+                "apply": "Sync and apply cached predictions as custom labels without classifying",
             }[name],
         )
         command.add_argument("--limit", type=positive, default=200)
@@ -126,7 +133,7 @@ def parser():
     activate = sub.add_parser("activate", help="Activate an existing version, including rollback")
     activate.add_argument("version_id")
     evaluation = sub.add_parser(
-        "evaluate", help="Evaluate versions on held-out human labels using Jev"
+        "evaluate", help="Evaluate held-out examples with each version's saved provider"
     )
     evaluation.add_argument("--version", help="Defaults to active version")
     evaluation.add_argument(
@@ -137,7 +144,7 @@ def parser():
         "--output", type=Path, help="Write report privately instead of to stdout"
     )
     sub.add_parser("status", help="Show local counts and setup state without accessing credentials")
-    sub.add_parser("probe", help="Check Jev access using synthetic sender/subject only; no Gmail")
+    sub.add_parser("probe", help="Check provider access with synthetic headers only, without Gmail")
     return p
 
 
@@ -145,7 +152,11 @@ def read_policy(path, base=None):
     try:
         settings = dict(base or {})
         if path is not None:
-            settings.update(tomllib.loads(path.read_text()))
+            overrides = tomllib.loads(path.read_text())
+            if "provider" in overrides and overrides["provider"] != settings.get("provider", "jev"):
+                # Inherit the user's policy, but never a different provider's model.
+                settings.pop("model", None)
+            settings.update(overrides)
         return Policy(**settings)
     except (TypeError, tomllib.TOMLDecodeError):
         raise AppError("Invalid policy TOML. See config.example.toml.") from None
@@ -183,9 +194,11 @@ def run(args):
             stack.callback(client.close)
             return client
 
-        def jev():
-            key = os.environ.get("TYPESAFE_API_KEY") or secrets().get("jev")
-            client = Jev(key)
+        def api_key(provider):
+            return os.environ.get(CLASSIFIERS[provider].key_env) or secrets().get(provider)
+
+        def classifier_for(provider):
+            client = CLASSIFIERS[provider](api_key(provider))
             stack.callback(client.close)
             return client
 
@@ -211,7 +224,8 @@ def run(args):
             if args.action == "export":
                 values = {"gmail": vault.get("gmail")}
                 if not args.gmail_only:
-                    values["jev"] = os.environ.get("TYPESAFE_API_KEY") or vault.get("jev")
+                    provider = policy_for_learning().provider
+                    values[provider] = api_key(provider)
                 credentials = credentials_from_json(values["gmail"])
                 if not credentials.refresh_token:
                     raise AppError("Gmail credentials need a refresh token; authorize again.")
@@ -232,21 +246,22 @@ def run(args):
                 raise AppError("Gmail credentials need a refresh token; authorize again.")
             client = Gmail(credentials, lambda value: None)
             stack.callback(client.close)
-            # Verify account identity before writing any credentials, including the Jev key.
+            # Verify account identity before writing any credentials.
             store.bind_account(client.profile()["emailAddress"])
             vault.set_many(dict(values, gmail=credentials.to_json()))
             return {"imported": sorted(values), "gmail_verified": True}
 
         if args.command == "auth":
             vault = secrets()
-            if args.provider == "jev":
+            if args.provider in CLASSIFIERS:
+                service = CLASSIFIERS[args.provider].service
                 key = getpass.getpass(
-                    "Jev API key (saved in configured credential storage): "
+                    f"{service} API key (saved in configured credential storage): "
                 ).strip()
                 if not key:
                     raise AppError("API key cannot be empty.")
-                vault.set("jev", key)
-                return {"saved": "jev"}
+                vault.set(args.provider, key)
+                return {"saved": args.provider}
             if not args.client:
                 raise AppError("Use `auth gmail --client /path/to/desktop-client.json`.")
             credentials = authorize(args.client)
@@ -257,11 +272,9 @@ def run(args):
             return {"saved": "gmail"}
 
         if args.command == "probe":
-            from dataclasses import asdict
-
-            from .jev import build_payload
-
-            policy = policy_for_learning()
+            configured = policy_for_learning()
+            # A probe must reach the provider even if a user's local rule matches the sample.
+            policy = Policy(provider=configured.provider, model=configured.model, body_words=0)
             sample = Message(
                 "synthetic",
                 "synthetic",
@@ -271,9 +284,10 @@ def run(args):
             snapshot = {
                 "policy": policy.data(),
                 "train": [],
-                "questions": build_payload(sample, policy, [])["questions"],
+                "questions": build_questions(policy),
             }
-            return {"synthetic_probe": asdict(jev().classify(sample, snapshot))}
+            decision = classifier_for(policy.provider).classify(sample, snapshot)
+            return {"provider": policy.provider, "synthetic_probe": asdict(decision)}
 
         if args.command in {"sync", "preview", "apply"}:
             engine = Engine(store, gmail())
@@ -289,11 +303,20 @@ def run(args):
                 refresh_needed = saved != sorted(
                     training_records(store, active_policy), key=lambda e: e["message_id"]
                 )
-                engine.classifier = jev()
+                if args.config and policy_for_learning().provider != active_policy.provider:
+                    raise AppError(
+                        "Provider differs from the active version. "
+                        "Run learn --activate with this config first."
+                    )
+                engine.classifier = classifier_for(active_policy.provider)
                 context = "sender/subject"
                 if active_policy.body_words:
                     context += f" and up to {active_policy.body_words} body words"
-                print(f"Classifying {context} with Jev; no Gmail changes.", file=sys.stderr)
+                print(
+                    f"Classifying {context} with {engine.classifier.service} "
+                    f"({active_policy.model}) without changing Gmail.",
+                    file=sys.stderr,
+                )
                 return {
                     "sync": synced,
                     "preview": engine.preview(args.limit, args.reclassify),
@@ -320,6 +343,8 @@ def run(args):
             vid, snapshot = learn(store, policy, args.activate)
             return {
                 "version": vid,
+                "provider": policy.provider,
+                "model": policy.model,
                 "active": store.get_meta("active_version") == vid,
                 "training_examples": len(snapshot["train"]),
                 "held_out_examples": len(snapshot["holdout"]),
@@ -332,20 +357,24 @@ def run(args):
             return {
                 "active": store.get_meta("active_version"),
                 "versions": store.rows(
-                    "SELECT id,created_at FROM versions ORDER BY created_at DESC"
+                    """SELECT id,created_at,
+                       COALESCE(json_extract(snapshot, '$.policy.provider'), 'jev') AS provider,
+                       json_extract(snapshot, '$.policy.model') AS model
+                       FROM versions ORDER BY created_at DESC"""
                 ),
             }
         if args.command == "activate":
-            vid, _ = store.version(args.version_id)
+            vid, snapshot = store.version(args.version_id)
+            policy = Policy.from_snapshot(snapshot["policy"])
             store.set_meta("active_version", vid)
-            return {"active": vid}
+            return {"active": vid, "provider": policy.provider, "model": policy.model}
         if args.command == "evaluate":
             vid, snapshot = store.version(args.version)
             snapshots = {vid: snapshot}
             if args.compare:
                 other, baseline = store.version(args.compare)
                 snapshots[other] = baseline
-            report = evaluate(jev(), snapshots, snapshot["holdout"], args.limit)
+            report = evaluate(classifier_for, snapshots, snapshot["holdout"], args.limit)
             if args.output:
                 write_private(args.output, report)
                 return {"report": str(args.output)}
@@ -393,7 +422,7 @@ def run(args):
             return {
                 "feedback": args.action,
                 "message_id": args.message_id,
-                "next": "Run learn --activate to refresh the examples used by Jev.",
+                "next": "Run learn --activate to refresh classification examples.",
             }
         if args.command == "list":
             results = []

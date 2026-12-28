@@ -9,9 +9,9 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .domain import AppError, digest
+from .domain import DEFAULT_MODELS, AppError, digest
 
-PROVIDERS = {"gmail", "jev"}
+PROVIDERS = {"gmail", *DEFAULT_MODELS}
 MAX_SECRET_BYTES = 128 * 1024
 
 
